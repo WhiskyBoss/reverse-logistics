@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>逆物流網路 Reverse Logistics — 最小成本流</title>
+<style>
+:root{--bg:#f4f6f3;--card:#fff;--ink:#1c2a22;--mut:#5c6f63;--acc:#177245;--acc2:#e07b24;--line:#dbe4dc;--bad:#b3261e}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI","Noto Sans TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header{background:linear-gradient(135deg,#0d3d24,#177245 60%,#3d9970);color:#fff;padding:22px 16px 18px}
+header h1{margin:0;font-size:1.45rem}header p{margin:6px 0 0;opacity:.92;font-size:.92rem;max-width:760px}
+main{max-width:980px;margin:0 auto;padding:14px 12px 30px;display:grid;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;box-shadow:0 1px 4px rgba(20,50,30,.06)}
+.card h2{margin:0 0 10px;font-size:1.05rem}.card h3{margin:14px 0 6px;font-size:.95rem}
+.grid{display:grid;gap:10px}@media(min-width:720px){.grid2{grid-template-columns:1fr 1fr}.grid3{grid-template-columns:repeat(3,1fr)}}
+label.ctl{display:block;font-size:.86rem;color:var(--mut)}label.ctl b{color:var(--ink);float:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc);margin:4px 0 2px}
+select,button{font:inherit;border-radius:9px;border:1px solid var(--line);padding:8px 12px;background:#fff;color:var(--ink)}
+button{cursor:pointer;background:var(--acc);color:#fff;border-color:var(--acc);font-weight:600}
+button.ghost{background:#fff;color:var(--acc)}
+.btnrow{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.kpis{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}@media(min-width:720px){.kpis{grid-template-columns:repeat(4,1fr)}}
+.kpi{background:#eef6f0;border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.kpi .v{font-size:1.25rem;font-weight:700;font-variant-numeric:tabular-nums}.kpi .k{font-size:.78rem;color:var(--mut)}
+canvas{width:100%;height:auto;display:block;background:#fbfdfb;border:1px solid var(--line);border-radius:12px}
+table{width:100%;border-collapse:collapse;font-size:.86rem;font-variant-numeric:tabular-nums}
+th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right}th:first-child,td:first-child{text-align:left}
+th{color:var(--mut);font-weight:600}.scroll{overflow-x:auto}
+.bar{height:10px;background:#e6eee8;border-radius:6px;overflow:hidden;min-width:70px}.bar>i{display:block;height:100%;background:var(--acc)}
+.note{font-size:.85rem;color:var(--mut)}.warn{color:var(--bad);font-weight:600}
+footer{max-width:980px;margin:0 auto;padding:0 16px 28px;font-size:.8rem;color:var(--mut)}
+code{background:#eef6f0;padding:1px 5px;border-radius:5px}
+</style>
+</head>
+<body>
+<header>
+<h1>♻️ 逆物流網路 Reverse Logistics</h1>
+<p>退貨回收 → 檢測分級 → 再製造／整新轉售／材料回收／掩埋。本頁把整個網路建成一個<strong>最小成本流（min-cost flow）</strong>問題，用連續最短增廣路徑（SSAP，每輪以 Bellman–Ford／SPFA 在殘餘圖上找最短路）求全域最佳流量分配——不是貪婪派送。</p>
+</header>
+<main>
+<section class="card">
+<h2>🎛️ 情境參數</h2>
+<div class="grid grid2">
+<div>
+<label class="ctl">退貨總量倍率 <b id="vScale">1.00×</b><input type="range" id="inScale" min="0.3" max="2.2" step="0.05" value="1"></label>
+<label class="ctl">A 級品率（外觀佳、可再製造） <b id="vGA">35%</b><input type="range" id="inGA" min="5" max="80" step="1" value="35"></label>
+<label class="ctl">B 級品率（可整新／拆件） <b id="vGB">40%</b><input type="range" id="inGB" min="5" max="80" step="1" value="40"></label>
+<label class="ctl">C 級品率（僅回收／掩埋，自動計算） <b id="vGC">25%</b></label>
+</div>
+<div>
+<label class="ctl">運輸費率（NT$/件·km） <b id="vRate">0.90</b><input type="range" id="inRate" min="0.2" max="3" step="0.05" value="0.9"></label>
+<label class="ctl">再製造淨回收價值（NT$/件） <b id="vReman">1200</b><input type="range" id="inReman" min="200" max="2600" step="50" value="1200"></label>
+<label class="ctl">檢測中心總產能倍率 <b id="vCap">1.00×</b><input type="range" id="inCap" min="0.3" max="1.8" step="0.05" value="1"></label>
+<label class="ctl">材料回收淨價值（NT$/件） <b id="vRecy">120</b><input type="range" id="inRecy" min="-100" max="600" step="10" value="120"></label>
+</div>
+</div>
+<div class="btnrow">
+<button type="button" class="ghost" data-preset="base">基準情境</button>
+<button type="button" class="ghost" data-preset="surge">退貨爆量（雙十一）</button>
+<button type="button" class="ghost" data-preset="quality">品質下滑</button>
+<button type="button" class="ghost" data-preset="green">回收價格上漲</button>
+</div>
+<p class="note">模型說明：退貨依期望品率在回收區拆成 A／B／C 三股流（yield splitting 的期望值形式）；檢測中心產能依品率比例預留給各等級產線（節點拆分＋產能弧），再依等級資格流向處置方式：A→再製造／整新／回收，B→整新／回收／掩埋，C→回收／掩埋。處置弧成本 = 處理成本 − 回收價值，可為負（淨收益），因此最短路必須能處理負邊——這正是用 Bellman–Ford 而非 Dijkstra 的原因。</p>
+</section>
+
+<section class="card">
+<h2>📊 最佳化結果</h2>
+<div class="kpis">
+<div class="kpi"><div class="v" id="kNet">—</div><div class="k">總淨成本 NT$（負＝淨收益）</div></div>
+<div class="kpi"><div class="v" id="kPer">—</div><div class="k">每件平均淨成本 NT$</div></div>
+<div class="kpi"><div class="v" id="kRec">—</div><div class="k">資源回收率（非掩埋占比）</div></div>
+<div class="kpi"><div class="v" id="kUn">—</div><div class="k">未處理件數（產能不足）</div></div>
+</div>
+<p class="note" id="solveInfo"></p>
+<canvas id="net" width="920" height="430" aria-label="逆物流網路流量圖"></canvas>
+<p class="note">線寬 ∝ 流量。左：回收區（依等級拆流）→ 中：檢測中心 → 右：處置方式。</p>
+</section>
+
+<section class="card">
+<h2>🚚 回收區 → 檢測中心流量（件）</h2>
+<div class="scroll"><table id="tblRoute"></table></div>
+<h3>🏭 處置方式彙總</h3>
+<div class="scroll"><table id="tblDisp"></table></div>
+<h3>🔍 檢測中心利用率</h3>
+<div class="scroll"><table id="tblCenter"></table></div>
+</section>
+
+<section class="card">
+<h2>🧮 演算法筆記</h2>
+<p class="note">圖規模：超級源點 + 4 區 × 3 等級 + 3 中心 × 3 等級產線（各拆入／出節點）+ 4 處置 + 超級匯點。等級身分全程保留；若產能跨等級共用且合流後再分流，問題會變成多商品流 LP，不再是純最小成本流——本模型以依品率預留產能換取精確的網路流結構。SSAP 每輪在殘餘圖上以 SPFA 求最短增廣路，沿瓶頸量增廣；殘餘反向弧允許「改派」先前流量，這是全域最佳與貪婪派送的關鍵差異。複雜度約 O(F · E)，F 為增廣輪數（瓶頸增廣下遠小於總件數）。把檢測產能倍率拉低到 0.3× 可看到未處理件數出現——求解器回報最大可處理流量而非假裝可行。</p>
+</section>
+</main>
+<footer>免責聲明：本網站為非營利教育用途之教學模型，地區、距離、成本與品率皆為示意數據，不代表任何企業之實際逆物流網路，亦不構成營運或投資建議。</footer>
+
+<script>
+"use strict";
+/* ---------- Min-cost flow: successive shortest augmenting path (SPFA) ---------- */
+function minCostFlow(n, edgeList, s, t, maxf){
+  var g=[]; for(var i=0;i<n;i++) g.push([]);
+  function addEdge(u,v,cap,cost){
+    var fwd={to:v,rev:g[v].length,cap:cap,cost:cost,flow:0,origCap:cap};
+    var rev={to:u,rev:g[u].length,cap:0,cost:-cost,flow:0,origCap:0};
+    g[u].push(fwd); g[v].push(rev); return fwd;
+  }
+  var refs=edgeList.map(function(e){return addEdge(e[0],e[1],e[2],e[3]);});
+  var flow=0, cost=0, rounds=0, EPS=1e-9;
+  while(flow<maxf-EPS){
+    var dist=new Array(n).fill(Infinity), inq=new Array(n).fill(false);
+    var prevv=new Array(n).fill(-1), preve=new Array(n).fill(-1);
+    dist[s]=0; var q=[s]; inq[s]=true;
+    while(q.length){
+      var v=q.shift(); inq[v]=false;
+      for(var ei=0;ei<g[v].length;ei++){
+        var e=g[v][ei];
+        if(e.cap>EPS && dist[e.to]>dist[v]+e.cost+1e-12){
+          dist[e.to]=dist[v]+e.cost; prevv[e.to]=v; preve[e.to]=ei;
+          if(!inq[e.to]){q.push(e.to);inq[e.to]=true;}
+        }
+      }
+    }
+    if(dist[t]===Infinity) break;
+    var d=maxf-flow;
+    for(var x=t;x!==s;x=prevv[x]) d=Math.min(d,g[prevv[x]][preve[x]].cap);
+    for(var y=t;y!==s;y=prevv[y]){
+      var ee=g[prevv[y]][preve[y]];
+      ee.cap-=d; ee.flow+=d;
+      var re=g[y][ee.rev]; re.cap+=d; re.flow-=d;
+    }
+    flow+=d; cost+=d*dist[t]; rounds++;
+    if(rounds>100000) break;
+  }
+  return {flow:flow,cost:cost,rounds:rounds,
+    edgeFlows:refs.map(function(r){return r.flow;})};
+}
+
+/* ---------- Scenario data (示意) ---------- */
+var ZONES=[{name:"台北回收區",supply:900,x:70,y:70},
+           {name:"台中回收區",supply:650,x:70,y:180},
+           {name:"高雄回收區",supply:600,x:70,y:290},
+           {name:"花蓮回收區",supply:300,x:70,y:395}];
+var CENTERS=[{name:"桃園檢測中心",cap:1100,inspectCost:85,x:430,y:95},
+             {name:"台中檢測中心",cap:950,inspectCost:70,x:430,y:215},
+             {name:"台南檢測中心",cap:850,inspectCost:75,x:430,y:335}];
+/* km, zone x center */
+var DIST=[[45,165,320],[150,15,140],[330,175,45],[190,230,330]];
+var DISP=[{name:"再製造 Remanufacture",cap:950,grades:[0],y:70,color:"#177245"},
+          {name:"整新轉售 Refurbish",cap:1100,grades:[0,1],y:180,color:"#2e86ab"},
+          {name:"材料回收 Recycle",cap:1600,grades:[0,1,2],y:290,color:"#e07b24"},
+          {name:"掩埋 Landfill",cap:100000,grades:[1,2],y:395,color:"#8a8f8a"}];
+var GRADE_NAMES=["A","B","C"];
+
+function defaultParams(){
+  return {scale:1,gradeA:0.35,gradeB:0.40,rate:0.9,remanValue:1200,capScale:1,recycleValue:120};
+}
+function dispNetCosts(p){
+  /* net cost per unit = processing - recovered value */
+  return [260-p.remanValue, 190-760, 60-p.recycleValue, 180];
+}
+function solveScenario(p){
+  p=Object.assign(defaultParams(),p||{});
+  var gC=Math.max(0,1-p.gradeA-p.gradeB);
+  var yields=[p.gradeA,p.gradeB,gC];
+  var totalSupply=ZONES.reduce(function(a,z){return a+z.supply;},0)*p.scale;
+  /* Pure min-cost flow with grade identity preserved end-to-end:
+     S -> zone-grade -> center-grade(in) -> center-grade(out) -> disposition -> T
+     Inspection capacity of each center is reserved per grade line in
+     proportion to the grade yield (dedicated lines). Sharing one capacity
+     pool across grades after merging would destroy grade identity and turn
+     the problem into a multi-commodity LP, no longer a min-cost flow. */
+  var ZG=function(z,g){return 1+z*3+g;};
+  var cgIn0=1+ZONES.length*3;                 /* 3 centers x 3 grades */
+  var CGin=function(c,g){return cgIn0+c*3+g;};
+  var cgOut0=cgIn0+CENTERS.length*3;
+  var CGout=function(c,g){return cgOut0+c*3+g;};
+  var d0=cgOut0+CENTERS.length*3;
+  var T=d0+DISP.length, N=T+1;
+  var edges=[],meta=[];
+  function E(u,v,cap,cost,tag){edges.push([u,v,cap,cost]);meta.push(tag);}
+  var net=dispNetCosts(p);
+  ZONES.forEach(function(z,zi){yields.forEach(function(y,g){
+    E(0,ZG(zi,g),z.supply*p.scale*y,0,{kind:"supply",zone:zi,grade:g});
+    CENTERS.forEach(function(c,ci){
+      E(ZG(zi,g),CGin(ci,g),Infinity,DIST[zi][ci]*p.rate,{kind:"route",zone:zi,grade:g,center:ci});
+    });
+  });});
+  CENTERS.forEach(function(c,ci){yields.forEach(function(y,g){
+    E(CGin(ci,g),CGout(ci,g),c.cap*p.capScale*y,c.inspectCost,{kind:"inspect",center:ci,grade:g});
+    DISP.forEach(function(d,di){
+      if(d.grades.indexOf(g)>=0)
+        E(CGout(ci,g),d0+di,Infinity,net[di],{kind:"disp",center:ci,grade:g,disp:di});
+    });
+  });});
+  DISP.forEach(function(d,di){E(d0+di,T,d.cap,0,{kind:"dispCap",disp:di});});
+  var res=minCostFlow(N,edges,0,T,totalSupply);
+  var route=ZONES.map(function(){return CENTERS.map(function(){return 0;});});
+  var centerFlow=CENTERS.map(function(){return 0;});
+  var centerGrade=CENTERS.map(function(){return [0,0,0];});
+  var dispFlow=DISP.map(function(){return 0;});
+  var gradeAssign=DISP.map(function(){return [0,0,0];});
+  var gradeSupply=[0,0,0], gradeTotal=[0,0,0];
+  ZONES.forEach(function(z){yields.forEach(function(y,g){gradeTotal[g]+=z.supply*p.scale*y;});});
+  meta.forEach(function(m,i){
+    var f=res.edgeFlows[i];
+    if(m.kind==="route")route[m.zone][m.center]+=f;
+    if(m.kind==="inspect"){centerFlow[m.center]+=f;centerGrade[m.center][m.grade]+=f;}
+    if(m.kind==="disp"){dispFlow[m.disp]+=f;gradeAssign[m.disp][m.grade]+=f;}
+    if(m.kind==="supply")gradeSupply[m.grade]+=f;
+  });
+  return {params:p,totalSupply:totalSupply,processed:res.flow,
+    unprocessed:totalSupply-res.flow,totalCost:res.cost,rounds:res.rounds,
+    route:route,centerFlow:centerFlow,centerGrade:centerGrade,dispFlow:dispFlow,
+    gradeSupply:gradeSupply,gradeTotal:gradeTotal,gradeAssign:gradeAssign,
+    gradeFeasible:true,netCosts:net,yields:yields,
+    recoveryRate:res.flow>0?(res.flow-dispFlow[3])/res.flow:0};
+}
+
+/* ---------- UI ---------- */
+function $(id){return document.getElementById(id);}
+function fmt(x){return Math.round(x).toLocaleString("en-US");}
+function readParams(){
+  var ga=+$("inGA").value/100, gb=+$("inGB").value/100;
+  if(ga+gb>0.98){gb=0.98-ga;$("inGB").value=Math.round(gb*100);}
+  return {scale:+$("inScale").value,gradeA:ga,gradeB:gb,rate:+$("inRate").value,
+    remanValue:+$("inReman").value,capScale:+$("inCap").value,recycleValue:+$("inRecy").value};
+}
+function ctxOf(id){var c=$(id);if(!c||!c.getContext)return null;
+  try{return c.getContext("2d");}catch(e){return null;}}
+function draw(r){
+  var ctx=ctxOf("net"); if(!ctx)return;
+  var W=920,H=430; ctx.clearRect(0,0,W,H);
+  ctx.font="13px system-ui,sans-serif";
+  function node(x,y,label,sub,color){
+    ctx.fillStyle=color;ctx.beginPath();ctx.arc(x,y,17,0,7);ctx.fill();
+    ctx.fillStyle="#1c2a22";ctx.textAlign="center";
+    ctx.fillText(label,x,y+34); if(sub)ctx.fillText(sub,x,y+50);
+  }
+  /* arcs first */
+  var maxF=1;
+  r.route.forEach(function(row){row.forEach(function(f){maxF=Math.max(maxF,f);});});
+  ZONES.forEach(function(z,zi){CENTERS.forEach(function(c,ci){
+    var f=r.route[zi][ci]; if(f<0.5)return;
+    ctx.strokeStyle="rgba(23,114,69,.55)";ctx.lineWidth=1+9*f/maxF;
+    ctx.beginPath();ctx.moveTo(z.x+18,z.y);
+    ctx.bezierCurveTo(z.x+170,z.y,c.x-170,c.y,c.x-18,c.y);ctx.stroke();
+  });});
+  /* center -> disp arcs approximated proportionally for display */
+  var tot=r.processed||1;
+  CENTERS.forEach(function(c,ci){DISP.forEach(function(d,di){
+    var f=r.centerFlow[ci]*r.dispFlow[di]/tot; if(f<0.5)return;
+    ctx.strokeStyle=d.color+"88";ctx.lineWidth=1+9*f/maxF;
+    ctx.beginPath();ctx.moveTo(c.x+18,c.y);
+    ctx.bezierCurveTo(c.x+170,c.y,760,d.y,782,d.y);ctx.stroke();
+  });});
+  ZONES.forEach(function(z,zi){node(z.x,z.y,z.name,fmt(z.supply*r.params.scale)+" 件","#3d9970");});
+  CENTERS.forEach(function(c,ci){node(c.x,c.y,c.name,fmt(r.centerFlow[ci])+" / "+fmt(c.cap*r.params.capScale),"#2e86ab");});
+  DISP.forEach(function(d,di){node(800,d.y,d.name.split(" ")[0],fmt(r.dispFlow[di])+" 件",d.color);});
+}
+function render(){
+  var p=readParams();
+  $("vScale").textContent=p.scale.toFixed(2)+"×";
+  $("vGA").textContent=Math.round(p.gradeA*100)+"%";
+  $("vGB").textContent=Math.round(p.gradeB*100)+"%";
+  $("vGC").textContent=Math.round((1-p.gradeA-p.gradeB)*100)+"%";
+  $("vRate").textContent=p.rate.toFixed(2);
+  $("vReman").textContent=fmt(p.remanValue);
+  $("vCap").textContent=p.capScale.toFixed(2)+"×";
+  $("vRecy").textContent=fmt(p.recycleValue);
+  var r=solveScenario(p);
+  $("kNet").textContent=(r.totalCost<0?"−":"")+fmt(Math.abs(r.totalCost));
+  $("kPer").textContent=r.processed>0?(r.totalCost/r.processed).toFixed(0):"—";
+  $("kRec").textContent=(r.recoveryRate*100).toFixed(1)+"%";
+  $("kUn").innerHTML=r.unprocessed>0.5?'<span class="warn">'+fmt(r.unprocessed)+"</span>":"0";
+  $("solveInfo").textContent="SSAP 增廣輪數 "+r.rounds+"；總退貨 "+fmt(r.totalSupply)+
+    " 件，已處理 "+fmt(r.processed)+" 件。等級供給 A/B/C = "+
+    r.gradeSupply.map(fmt).join(" / ")+" 件。"+
+    (r.gradeFeasible?"":" ⚠️ 目前價格下等級資格標記不可行（價格排序異常），處置量僅供參考。");
+  var h="<tr><th>回收區＼檢測中心</th>"+CENTERS.map(function(c){return "<th>"+c.name+"</th>";}).join("")+"<th>合計</th></tr>";
+  ZONES.forEach(function(z,zi){
+    h+="<tr><td>"+z.name+"</td>"+r.route[zi].map(function(f){return "<td>"+fmt(f)+"</td>";}).join("")+
+       "<td><b>"+fmt(r.route[zi].reduce(function(a,b){return a+b;},0))+"</b></td></tr>";
+  });
+  $("tblRoute").innerHTML=h;
+  h="<tr><th>處置方式</th><th>件數</th><th>占比</th><th>淨成本/件</th><th>A級</th><th>B級</th><th>C級</th><th>產能</th></tr>";
+  DISP.forEach(function(d,di){
+    h+="<tr><td>"+d.name+"</td><td>"+fmt(r.dispFlow[di])+"</td><td>"+
+      (r.processed>0?(100*r.dispFlow[di]/r.processed).toFixed(1):"0")+"%</td><td>"+
+      fmt(r.netCosts[di])+"</td><td>"+fmt(r.gradeAssign[di][0])+"</td><td>"+
+      fmt(r.gradeAssign[di][1])+"</td><td>"+fmt(r.gradeAssign[di][2])+"</td><td>"+
+      (d.cap>90000?"∞":fmt(d.cap))+"</td></tr>";
+  });
+  $("tblDisp").innerHTML=h;
+  h="<tr><th>檢測中心</th><th>流量</th><th>產能</th><th>利用率</th><th></th><th>檢測成本/件</th></tr>";
+  CENTERS.forEach(function(c,ci){
+    var cap=c.cap*p.capScale,u=cap>0?r.centerFlow[ci]/cap:0;
+    h+="<tr><td>"+c.name+"</td><td>"+fmt(r.centerFlow[ci])+"</td><td>"+fmt(cap)+"</td><td>"+
+      (u*100).toFixed(0)+'%</td><td><div class="bar"><i style="width:'+Math.min(100,u*100)+'%"></i></div></td><td>'+c.inspectCost+"</td></tr>";
+  });
+  $("tblCenter").innerHTML=h;
+  draw(r);
+  return r;
+}
+var PRESETS={base:{inScale:1,inGA:35,inGB:40,inRate:0.9,inReman:1200,inCap:1,inRecy:120},
+  surge:{inScale:2.0,inGA:35,inGB:40,inRate:0.9,inReman:1200,inCap:1.15,inRecy:120},
+  quality:{inScale:1,inGA:15,inGB:35,inRate:0.9,inReman:1200,inCap:1,inRecy:120},
+  green:{inScale:1,inGA:35,inGB:40,inRate:1.4,inReman:1800,inCap:1,inRecy:450}};
+["inScale","inGA","inGB","inRate","inReman","inCap","inRecy"].forEach(function(id){
+  $(id).addEventListener("input",render);
+});
+document.querySelectorAll("[data-preset]").forEach(function(b){
+  b.addEventListener("click",function(){
+    var pr=PRESETS[b.getAttribute("data-preset")];
+    Object.keys(pr).forEach(function(k){$(k).value=pr[k];});
+    render();
+  });
+});
+render();
+window.__app={minCostFlow:minCostFlow,solveScenario:solveScenario,
+  defaultParams:defaultParams,dispNetCosts:dispNetCosts,render:render,
+  ZONES:ZONES,CENTERS:CENTERS,DISP:DISP,DIST:DIST};
+</script>
+</body>
+</html>
